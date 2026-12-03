@@ -3,6 +3,7 @@
 mod api;
 mod http;
 mod render;
+mod sys;
 
 use http::wide;
 use std::cell::RefCell;
@@ -30,7 +31,10 @@ use windows_sys::core::w;
 const WM_APP_RESULT: u32 = WM_APP + 1;
 const WM_APP_CSWAP: u32 = WM_APP + 2; // claude-swap finished; lparam: Box<Result<(), String>>
 const T_LAYOUT: usize = 1; // keeps the widget attached and positioned
+const WM_APP_SYS: u32 = WM_APP + 3; // this PC's stats; lparam: Box<sys::Stats>
 const T_TICK: usize = 3; // refreshes tooltip countdowns
+const T_SYS: usize = 4; // agents and RAM
+const SYS_MS: u32 = 3000;
 const T_FETCH_BASE: usize = 1000; // + account id, one-shot: that account's next fetch
 
 const ID_REFRESH: usize = 1;
@@ -42,6 +46,8 @@ const ID_SHOW_LEFT: usize = 5;
 const ID_HIDE_ICON: usize = 6;
 const ID_HIDE_LABELS: usize = 8;
 const ID_ADD_ACCOUNT: usize = 7;
+const ID_SHOW_AGENTS: usize = 10;
+const ID_SHOW_RAM: usize = 11;
 const ID_REMOVE_BASE: usize = 300; // + index into accounts
 const ID_PER_COL_BASE: usize = 400; // + accounts per column (1 to 3)
 const DEFAULT_PER_COL: u32 = 2;
@@ -91,6 +97,10 @@ struct RenderKey {
     rows_per_col: u32,
     hide_five: bool,
     hide_week: bool,
+    show_agents: bool,
+    show_ram: bool,
+    /// Working agents, RAM used and total in tenths of a GB.
+    sys: Option<(u32, u64, u64)>,
 }
 
 /// One Claude Code login, found in its config folder.
@@ -150,6 +160,16 @@ struct State {
     cswap: Option<PathBuf>,
     /// A `cswap switch` is running.
     cswap_running: bool,
+    /// Show working Claude Code agents.
+    show_agents: bool,
+    /// Show RAM used of total.
+    show_ram: bool,
+    /// Latest stats of this PC.
+    sys: Option<sys::Stats>,
+    /// A stats scan is running.
+    sys_busy: bool,
+    /// Tooltip text last sent, to skip identical updates.
+    tip_text: String,
 }
 
 thread_local! {
@@ -160,6 +180,7 @@ thread_local! {
         interval: DEFAULT_INTERVAL, show_left: false,
         font_size: DEFAULT_FONT_SIZE, hide_icon: false, hide_labels: false, rows_per_col: DEFAULT_PER_COL,
         cswap: None, cswap_running: false,
+        show_agents: true, show_ram: true, sys: None, sys_busy: false, tip_text: String::new(),
     });
 }
 
@@ -222,6 +243,8 @@ fn main() {
                 .unwrap_or(DEFAULT_FONT_SIZE);
             s.hide_icon = read_setting("HideIcon") == Some(1);
             s.hide_labels = read_setting("HideLabels") == Some(1);
+            s.show_agents = read_setting("ShowAgents") != Some(0);
+            s.show_ram = read_setting("ShowRam") != Some(0);
             s.cswap = find_cswap();
             s.rows_per_col = read_setting("AccountsPerColumn")
                 .filter(|v| (1..=render::MAX_ROWS_PER_COLUMN as u32).contains(v))
@@ -235,7 +258,9 @@ fn main() {
         ensure_widget();
         SetTimer(ctl, T_LAYOUT, 1000, None);
         SetTimer(ctl, T_TICK, 30_000, None);
+        SetTimer(ctl, T_SYS, SYS_MS, None);
         start_fetch_all();
+        start_sys();
 
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
@@ -311,6 +336,33 @@ fn on_result(res: FetchResult) {
     update_tooltip();
 }
 
+/// Scans this PC (agents, processes, RAM) on a worker thread.
+fn start_sys() {
+    let job = with(|s| {
+        if s.sys_busy {
+            return None;
+        }
+        s.sys_busy = true;
+        let known: Vec<PathBuf> = s.accounts.iter().map(|a| a.dir.clone()).collect();
+        Some((s.ctl as isize, known))
+    });
+    let Some((ctl, mut known)) = job else { return };
+    known.push(api::default_dir());
+    std::thread::spawn(move || {
+        let stats = Box::new(sys::collect(&sys::config_dirs(&known)));
+        unsafe { PostMessageW(ctl as HWND, WM_APP_SYS, 0, Box::into_raw(stats) as LPARAM) };
+    });
+}
+
+fn on_sys(stats: sys::Stats) {
+    with(|s| {
+        s.sys_busy = false;
+        s.sys = Some(stats);
+    });
+    ensure_widget();
+    update_tooltip();
+}
+
 /// Wait before the next fetch. Normally the user's interval. After rate-limit
 /// errors in a row it doubles each time, up to 10 minutes (never below the
 /// user's interval).
@@ -349,6 +401,7 @@ fn ensure_widget() {
                 s.widget = widget;
                 s.taskbar = taskbar;
                 s.tip = tip;
+                s.tip_text.clear();
                 s.rendered = None;
                 s.pos = (0, 0, 0, 0);
             });
@@ -385,7 +438,12 @@ fn ensure_widget() {
                 && s.accounts.iter().all(|a| a.usage.is_some_and(|u| u.five_hour.is_none()));
             let hide_week = !s.accounts.is_empty()
                 && s.accounts.iter().all(|a| a.usage.is_some_and(|u| u.weekly.is_none()));
+            let tenths = |b: u64| (b as f64 / sys::GB * 10.0).round() as u64;
+            let sys_key = s.sys.map(|st| (st.agents(), tenths(st.ram_used), tenths(st.ram_total)));
             let key = RenderKey {
+                show_agents: s.show_agents,
+                show_ram: s.show_ram,
+                sys: sys_key,
                 hide_five,
                 hide_week,
                 h,
@@ -413,6 +471,13 @@ fn ensure_widget() {
                 rows_per_col: s.rows_per_col as usize,
                 hide_five,
                 hide_week,
+                show_agents: s.show_agents,
+                show_ram: s.show_ram,
+                agents: s.sys.map(|st| st.agents()),
+                ram: s
+                    .sys
+                    .filter(|st| st.ram_total > 0)
+                    .map(|st| (st.ram_used as f64 / sys::GB, st.ram_total as f64 / sys::GB)),
             };
             let changed = s.rendered.as_ref() != Some(&key);
             (key, changed, model)
@@ -501,8 +566,13 @@ fn tool_info(widget: HWND, text: *mut u16) -> TTTOOLINFOW {
 }
 
 fn update_tooltip() {
-    let (tip, widget, text) = with(|s| (s.tip, s.widget, tooltip_text(s)));
-    if tip.is_null() {
+    let (tip, widget, text, same) = with(|s| {
+        let text = tooltip_text(s);
+        let same = s.tip_text == text;
+        s.tip_text = text.clone();
+        (s.tip, s.widget, text, same)
+    });
+    if tip.is_null() || same {
         return;
     }
     let mut t = wide(&text);
@@ -566,6 +636,32 @@ fn tooltip_text(s: &State) -> String {
             out += &format!("\n{indent}⚠ {e}");
         } else if a.usage.is_none() {
             out += &format!("\n{indent}Loading…");
+        }
+    }
+    if let Some(st) = s.sys {
+        let gb = |b: u64| b as f64 / sys::GB;
+        let n = |count: u32, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
+        out += "\n\nThis PC";
+        out += &format!(
+            "\nAgents working: {} ({}, {}; written in the last {} min)",
+            st.agents(),
+            n(st.sessions, "session", "sessions"),
+            n(st.subagents, "subagent", "subagents"),
+            sys::ACTIVE_SECS / 60
+        );
+        out += &format!(
+            "\nClaude Code open: {}, {:.1} GB RAM",
+            n(st.processes, "process", "processes"),
+            gb(st.claude_ram)
+        );
+        if st.ram_total > 0 {
+            out += &format!(
+                "\nRAM: {:.1} of {:.1} GB used ({}%), {:.1} GB free",
+                gb(st.ram_used),
+                gb(st.ram_total),
+                (st.ram_used as f64 * 100.0 / st.ram_total as f64).round(),
+                gb(st.ram_total - st.ram_used)
+            );
         }
     }
     out
@@ -954,6 +1050,11 @@ unsafe fn show_menu() {
     AppendMenuW(custom, MF_POPUP, fonts as usize, w!("Font size"));
     AppendMenuW(custom, check(hide_icon), ID_HIDE_ICON, w!("Hide Claude icon"));
     AppendMenuW(custom, check(hide_labels), ID_HIDE_LABELS, w!("Hide 5h / W labels"));
+    let (show_agents, show_ram) = with(|s| (s.show_agents, s.show_ram));
+    AppendMenuW(custom, MF_SEPARATOR, 0, null());
+    AppendMenuW(custom, check(show_agents), ID_SHOW_AGENTS, w!("Show working agents"));
+    AppendMenuW(custom, check(show_ram), ID_SHOW_RAM, w!("Show RAM"));
+    AppendMenuW(custom, MF_SEPARATOR, 0, null());
     // Only matters with more than one account.
     let (per_col, n_accounts) = with(|s| (s.rows_per_col, s.accounts.len()));
     let per = CreatePopupMenu();
@@ -1029,6 +1130,22 @@ unsafe fn show_menu() {
             write_setting("HideLabels", on as u32);
             ensure_widget();
         }
+        ID_SHOW_AGENTS => {
+            let on = with(|s| {
+                s.show_agents = !s.show_agents;
+                s.show_agents
+            });
+            write_setting("ShowAgents", on as u32);
+            ensure_widget();
+        }
+        ID_SHOW_RAM => {
+            let on = with(|s| {
+                s.show_ram = !s.show_ram;
+                s.show_ram
+            });
+            write_setting("ShowRam", on as u32);
+            ensure_widget();
+        }
         ID_HIDE_ICON => {
             let on = with(|s| {
                 s.hide_icon = !s.hide_icon;
@@ -1091,6 +1208,7 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         start_fetch(id);
                     }
                 }
+                T_SYS => start_sys(),
                 id if id >= T_FETCH_BASE => start_fetch((id - T_FETCH_BASE) as u32),
                 _ => {}
             }
@@ -1099,6 +1217,11 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_APP_CSWAP => {
             let r = Box::from_raw(lp as *mut Result<(), String>);
             on_cswap_done(*r);
+            0
+        }
+        WM_APP_SYS => {
+            let r = Box::from_raw(lp as *mut sys::Stats);
+            on_sys(*r);
             0
         }
         WM_APP_RESULT => {

@@ -8,6 +8,7 @@
 - Live numbers: percent used or remaining, reset time, plan name in the tooltip
 - Adapts to your plan: shows the limits Claude reports and hides the ones your plan does not have
 - Several Claude Code accounts side by side
+- Working Claude Code agents and RAM used of total, right next to the limits
 - No telemetry, no auto-update, talks only to Anthropic
 
 ## Adapts to every Claude plan
@@ -23,6 +24,20 @@ Claude plans differ: some have a 5-hour limit plus a weekly limit, others only a
 | 5-hour limit only | `5h 38%` |
 
 The plan name (for example "Max 20x") is read from the Claude Code login and shown in the tooltip.
+
+## Agents and RAM
+
+Next to the limits the widget shows how many Claude Code agents are working right now and how much RAM is in use:
+
+![Working Claude Code agents and RAM usage in the Windows taskbar](docs/screenshot-agents-and-ram.png)
+
+- **Agents**: sessions and subagents whose transcript (`.claude*\projects\**\*.jsonl`) was written in the last 2 minutes. Idle open sessions do not count. Updates every 3 seconds.
+- **RAM**: used of total, the same numbers as Task Manager. Turns orange at 80 % and red at 95 %.
+- The tooltip breaks it down: sessions vs. subagents, how many Claude Code processes are open and how much RAM they take.
+
+![Tooltip with agents, Claude Code processes and RAM](docs/screenshot-this-pc-tooltip.png)
+
+Both can be switched off under **Customize**. Agents of Claude Code running inside WSL are not counted.
 
 ## Download
 
@@ -73,6 +88,7 @@ Needs Rust and the Visual Studio Build Tools (C++ workload). Result: `target\rel
 - Reads the Claude Code login file; the access token goes only to Anthropic, to fetch usage and to refresh the token.
 - Settings live in `HKCU\Software\ClaudeUsageWidget`.
 - Network: `api.anthropic.com` and `platform.claude.com`, nothing else.
+- Agents and RAM are read locally: file times of the Claude Code transcripts (never their content), the process list and Windows memory status. Nothing of it leaves the PC.
 
 ## License
 

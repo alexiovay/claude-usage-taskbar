@@ -83,6 +83,14 @@ pub struct Model {
     pub hide_five: bool,
     /// The plan has no weekly limit: show only the 5-hour group.
     pub hide_week: bool,
+    /// Show the working-agents group after the accounts.
+    pub show_agents: bool,
+    /// Show the RAM group after the accounts.
+    pub show_ram: bool,
+    /// Working Claude Code agents; None until the first scan.
+    pub agents: Option<u32>,
+    /// RAM used and total, GB; None until the first scan.
+    pub ram: Option<(f64, f64)>,
 }
 
 pub struct Frame {
@@ -272,6 +280,40 @@ pub fn render(m: &Model, h: i32, scale: f32) -> Frame {
                 x += gap_div;
             }
         }
+
+        // This PC: one full-height group each, after the accounts. Values get
+        // a fixed minimum width so the widget doesn't jitter as they change.
+        let mut sys: Vec<(Vec<u16>, Vec<u16>, i32, Rgba)> = Vec::new();
+        if m.show_agents {
+            let val = enc(&m.agents.map_or("–".into(), |n| n.to_string()));
+            let min_w = measure(&enc("00"), f_value);
+            sys.push((enc("Agents"), val, min_w, pal.value));
+        }
+        if m.show_ram {
+            let (val, min_w, color) = match m.ram {
+                Some((used, total)) => (
+                    format!("{used:.1}/{total:.1} GB"),
+                    measure(&enc(&format!("{total:.1}/{total:.1} GB")), f_value),
+                    value_color(Some(used / total * 100.0), &pal),
+                ),
+                None => ("–".into(), 0, pal.value),
+            };
+            sys.push((enc("RAM"), enc(&val), min_w, color));
+        }
+        let div_full = s(20.0).min(h);
+        for (label, val, min_w, color) in &sys {
+            x += gap_div;
+            let lw = if m.hide_labels { 0 } else { measure(label, f_label) };
+            let vw = measure(val, f_value);
+            if !m.hide_labels {
+                segs.push(Seg { text: label.clone(), bold: false, x, w: lw, y0: 0, y1: h, color: pal.label });
+            }
+            segs.push(Seg { text: val.clone(), bold: true, x: x + lw + gap_lv, w: vw, y0: 0, y1: h, color: *color });
+            x += lw + gap_lv + vw.max(*min_w) + gap_div;
+            let dy = (h - div_full) / 2;
+            dividers.push(Divider { x, y0: dy, y1: dy + div_full });
+            x += div_w;
+        }
         let w = x + pad_r;
 
         // Text mask: white text on black.
@@ -435,8 +477,17 @@ mod tests {
             rows_per_col: 2,
             hide_five,
             hide_week: false,
+            show_agents: false,
+            show_ram: false,
+            agents: None,
+            ram: None,
         };
-        for (name, m) in [("with_5h", model(Some(38.0), false)), ("weekly_only", model(None, true))] {
+        let mut sys = model(Some(38.0), false);
+        sys.show_agents = true;
+        sys.show_ram = true;
+        sys.agents = Some(7);
+        sys.ram = Some((24.6, 31.2));
+        for (name, m) in [("with_5h", model(Some(38.0), false)), ("weekly_only", model(None, true)), ("with_sys", sys)] {
             let f = render(&m, 59, 1.0);
             let mut out = Vec::new();
             out.extend((f.w as u32).to_le_bytes());
