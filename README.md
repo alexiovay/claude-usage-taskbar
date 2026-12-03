@@ -2,7 +2,7 @@
 
 **See your Claude usage limit live in the Windows 11 taskbar.** The 5-hour limit and the weekly limit of your Claude plan, always visible, for Claude Code and every Claude plan. No browser tab, no `/usage` command.
 
-![Claude 5-hour and weekly usage limit in the Windows 11 taskbar](docs/screenshot-5h-and-weekly.png)
+![Claude 5-hour and weekly usage limit in the Windows 11 taskbar](docs/taskbar-5h-weekly-agents-ram.png)
 
 - Native Windows app in Rust, about 400 KB, no runtime, no browser, no Electron
 - Live numbers: percent used or remaining, reset time, plan name in the tooltip
@@ -15,7 +15,7 @@
 
 Claude plans differ: some have a 5-hour limit plus a weekly limit, others only a weekly limit. The widget does not hard-code plans. It shows exactly the limits your account reports and nothing else:
 
-![Claude weekly usage limit only in the Windows taskbar, for plans without a 5-hour limit](docs/screenshot-weekly-only.png)
+![Claude weekly usage limit only in the Windows taskbar, for plans without a 5-hour limit](docs/taskbar-weekly-agents-ram.png)
 
 | Your plan reports | Widget shows |
 |---|---|
