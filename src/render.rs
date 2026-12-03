@@ -477,18 +477,14 @@ mod tests {
             rows_per_col: 2,
             hide_five,
             hide_week: false,
-            show_agents: false,
-            show_ram: false,
-            agents: None,
-            ram: None,
+            show_agents: true,
+            show_ram: true,
+            agents: Some(3),
+            ram: Some((23.7, 31.2)),
         };
-        let mut sys = model(Some(38.0), false);
-        sys.show_agents = true;
-        sys.show_ram = true;
-        sys.agents = Some(7);
-        sys.ram = Some((24.6, 31.2));
-        for (name, m) in [("with_5h", model(Some(38.0), false)), ("weekly_only", model(None, true)), ("with_sys", sys)] {
-            let f = render(&m, 59, 1.0);
+        // A 60 px taskbar at 125% scaling, like the README screenshots.
+        for (name, m) in [("with_5h", model(Some(38.0), false)), ("weekly_only", model(None, true))] {
+            let f = render(&m, 60, 1.25);
             let mut out = Vec::new();
             out.extend((f.w as u32).to_le_bytes());
             out.extend((f.h as u32).to_le_bytes());
